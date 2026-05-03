@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>地貌探險家 - 3D與2D全體驗</title>
+    <!-- 引入必要的函式庫 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+    
+    <style>
+        /* 基礎佈局重置與防呆 */
+        body {
+            margin: 0; overflow: hidden; touch-action: none;
+            -webkit-user-select: none; user-select: none;
+            font-family: '微軟正黑體', sans-serif;
+            background-color: #e0f2fe;
+        }
+        /* 允許輸入框使用鍵盤 */
+        input { -webkit-user-select: auto !important; user-select: auto !important; }
+        .hidden { display: none !important; }
+
+        /* 3D 畫布層 (最底層) */
+        #canvas-container {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            z-index: 1; pointer-events: auto; 
+        }
+
+        /* 2D 畫布層 (中間層，Exp 4 專用) */
+        #canvas-2d-river {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            z-index: 2; background-color: #bbf7d0;
+            display: none; pointer-events: none;
+        }
+
+        /* UI 互動層 (最高層) */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            z-index: 20; display: flex; flex-direction: column; pointer-events: none; 
+        }
+        /* 恢復 UI 元素的點擊能力 */
+        .interactive-zone { pointer-events: auto; }
+
+        /* 大按鈕樣式 */
+        .huge-btn {
+            background-color: #3b82f6; color: white; font-size: 1.8rem; font-weight: bold;
+            padding: 1.2rem 2.5rem; border-radius: 9999px; border: 4px solid white;
+            box-shadow: 0 8px 0 #2563eb; transition: transform 0.1s, box-shadow 0.1s; cursor: pointer;
+        }
+        .huge-btn:active, .huge-btn.active-press { transform: translateY(8px); box-shadow: 0 0 0 #2563eb; }
+
+        /* 頁籤樣式 */
+        .tab-btn {
+            background-color: #f3f4f6; border: 3px solid #d1d5db;
+            padding: 0.8rem 1.2rem; border-radius: 1rem 1rem 0 0; font-weight: bold; cursor: pointer;
+        }
+        .tab-btn.active { background-color: #fbbf24; border-color: #d97706; color: white; transform: translateY(-3px); }
+
+        /* 2D 專屬浮動標籤 */
+        .river-label {
+            position: absolute; font-weight: bold; font-size: 1.2rem; padding: 6px 12px;
+            border-radius: 12px; pointer-events: none; border: 3px solid;
+            background-color: rgba(255,255,255,0.9); box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            transform: translate(-50%, -50%);
+        }
+
+        /* 證書卡片 */
+        #certificate-box {
+            background: linear-gradient(135deg, #fef08a 0%, #fde047 100%);
+            border: 10px solid #ca8a04; box-shadow: 0 20px 40px rgba(0,0,0,0.3);
+        }
+
+        /* 選項按鈕防呆 */
+        .option-btn { transition: transform 0.2s; border: 6px solid transparent; cursor: pointer; }
+        .option-btn:hover:not(:disabled) { transform: scale(1.05); }
+        .option-btn:disabled { cursor: not-allowed; opacity: 0.8; }
+        .option-btn.selected-correct { border-color: #22c55e !important; background-color: #dcfce7 !important; }
+        .option-btn.selected-wrong { border-color: #ef4444 !important; background-color: #fee2e2 !important; animation: shake 0.5s; }
+        @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-10px); } 75% { transform: translateX(10px); } }
+
+        /* 自訂滑桿 */
+        input[type=range] { -webkit-appearance: none; width: 100%; background: transparent; cursor: pointer; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 50px; width: 50px; border-radius: 50%; background: #fbbf24; border: 4px solid white; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-top: -20px; }
+        input[type=range]::-webkit-slider-runnable-track { width: 100%; height: 15px; background: #cbd5e1; border-radius: 10px; box-shadow: inset 0 1px 3px rgba(0,0,0,0.3); }
+    </style>
+</head>
+<body>
+
+    <!-- 底層 3D 與 2D 畫布 -->
+    <canvas id="canvas-2d-river"></canvas>
+    <div id="canvas-container"></div>
+    <canvas id="confetti-canvas" style="position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none; z-index:50;"></canvas>
+
+    <!-- UI 控制層 -->
+    <div id="ui-layer">
+        
+        <!-- 2D 專用的原理標籤容器 -->
+        <div id="river-labels-container" class="absolute top-0 left-0 w-full h-full pointer-events-none hidden" style="z-index: 25;">
+            <div id="label-erode-1" class="river-label text-red-600 border-red-400 opacity-0 transition-opacity duration-500">❌ 沖刷 (水流快)</div>
+            <div id="label-deposit-1" class="river-label text-green-700 border-green-500 opacity-0 transition-opacity duration-500">➕ 堆積 (長沙洲)</div>
+            <div id="label-erode-2" class="river-label text-red-600 border-red-400 opacity-0 transition-opacity duration-500">❌ 沖刷 (水流快)</div>
+            <div id="label-deposit-2" class="river-label text-green-700 border-green-500 opacity-0 transition-opacity duration-500">➕ 堆積 (長沙洲)</div>
+            <div id="label-oxbow" class="river-label text-blue-800 border-blue-500 opacity-0 transition-opacity duration-500 text-2xl">💧 牛軛湖</div>
+        </div>
+
+        <!-- 首頁 -->
+        <div id="screen-home" class="interactive-zone flex-1 flex flex-col items-center justify-center bg-sky-100 bg-opacity-95 z-50 transition-opacity duration-500">
+            <h1 class="text-6xl md:text-8xl font-black text-blue-600 mb-8 text-center drop-shadow-lg">🌍 地貌探險家</h1>
+            <div class="bg-white p-8 md:p-12 rounded-3xl shadow-2xl flex flex-col items-center border-8 border-sky-300">
+                <p class="text-3xl font-bold mb-6 text-gray-700">請老師輸入小探險家的名字：</p>
+                <input type="text" id="student-name" class="text-4xl p-4 border-4 border-blue-300 rounded-xl mb-6 w-80 text-center font-bold" placeholder="點擊輸入姓名" autocomplete="off">
+                <button id="btn-start" class="huge-btn bg-green-500 border-green-200" style="box-shadow:0 8px 0 #16a34a">🚀 開始探險</button>
+            </div>
+        </div>
+
+        <!-- 實驗區主畫面 -->
+        <div id="screen-experiment" class="flex-1 flex flex-col hidden z-10">
+            <!-- 資訊列 -->
+            <div class="interactive-zone w-full flex justify-between items-center p-4 bg-white bg-opacity-80 shadow-md">
+                <div class="bg-blue-600 text-white text-2xl font-bold py-2 px-6 rounded-full border-2 border-blue-800">
+                    探險家: <span id="display-name" class="text-yellow-300"></span>
+                </div>
+                <button id="btn-reset-teacher" class="text-gray-300 hover:text-gray-500 opacity-50 p-2 text-2xl cursor-pointer">⚙️</button>
+            </div>
+
+            <!-- 切換標籤 -->
+            <div class="interactive-zone w-full flex justify-center gap-2 mt-4">
+                <button class="tab-btn active" data-exp="1">⛰️ 擠壓(3D)</button>
+                <button class="tab-btn" data-exp="2">🌊 沖刷(3D)</button>
+                <button class="tab-btn" data-exp="4">🎨 塑造(2D)</button>
+                <button class="tab-btn" data-exp="3">🌪️ 風吹(3D)</button>
+            </div>
+
+            <!-- 提示字卡區 -->
+            <div class="flex-1 relative flex items-center justify-center pointer-events-none">
+                <div id="teaching-card" class="absolute top-10 text-4xl font-black text-white px-8 py-4 rounded-3xl opacity-0 transition-all duration-500" style="text-shadow: 2px 2px #000;">
+                    載入中...
+                </div>
+                <div id="rotation-hint" class="absolute bottom-10 bg-white bg-opacity-60 px-6 py-3 rounded-full text-gray-800 font-bold text-xl border-2 border-white shadow-lg animate-pulse transition-opacity duration-500">
+                    🔄 提示：拖曳畫面可旋轉 3D 視角
+                </div>
+            </div>
+
+            <!-- 底部控制面板 -->
+            <div class="interactive-zone w-full bg-white bg-opacity-95 p-6 md:p-8 rounded-t-3xl shadow-[0_-10px_20px_rgba(0,0,0,0.1)] flex flex-col items-center border-t-8 border-gray-200 relative">
+                
+                <!-- Exp 1 -->
+                <div id="control-exp1" class="flex flex-col items-center w-full max-w-3xl">
+                    <p class="text-3xl font-bold mb-6 text-gray-700">👐 用力推地層，會變高嗎？</p>
+                    <button id="btn-push" class="huge-btn bg-orange-500">長按：用力推地殼！ ⛰️</button>
+                </div>
+                
+                <!-- Exp 2 -->
+                <div id="control-exp2" class="flex flex-col items-center w-full max-w-3xl hidden">
+                    <p class="text-3xl font-bold mb-6 text-gray-700">🌧️ 調節雨量，觀察泥石流與水溝！</p>
+                    <div class="w-full flex items-center gap-6 px-4">
+                        <span class="text-4xl">🌦️</span>
+                        <input type="range" id="slider-rain" min="0" max="100" value="0">
+                        <span class="text-5xl">⛈️</span>
+                    </div>
+                </div>
+
+                <!-- Exp 3 -->
+                <div id="control-exp3" class="flex flex-col items-center w-full max-w-3xl hidden">
+                    <p class="text-3xl font-bold mb-6 text-gray-700">🌬️ 吹狂風，看沙丘怎麼移動！</p>
+                    <button id="btn-wind" class="huge-btn bg-teal-500">長按：呼~ 吹大風！ 🌪️</button>
+                </div>
+                
+                <!-- Exp 4 (2D) -->
+                <div id="control-exp4" class="flex flex-col items-center w-full max-w-3xl hidden">
+                    <p class="text-3xl font-bold mb-4 text-center text-gray-700">🎨 點擊按鈕，看水流怎麼改變河道！</p>
+                    <div class="flex flex-wrap justify-center gap-4">
+                        <button id="btn-erode-2d" class="huge-btn bg-blue-500">🌊 水流沖刷河岸！</button>
+                        <button id="btn-oxbow-2d" class="huge-btn bg-purple-500 hidden animate-bounce">✨ 截彎取直 (變牛軛湖)！</button>
+                        <button id="btn-reset-2d" class="text-xl bg-gray-500 text-white px-6 py-2 rounded-full font-bold hidden">🔄 重新實驗</button>
+                    </div>
+                </div>
+
+                <button id="btn-to-quiz" class="absolute -top-10 right-10 bg-purple-600 text-white text-2xl font-bold py-4 px-8 rounded-full shadow-[0_8px_0_#6b21a8] hover:translate-y-2 hover:shadow-[0_0_0_#6b21a8] transition-all hidden border-4 border-white animate-pulse">
+                    🏆 挑戰問答
+                </button>
+            </div>
+        </div>
+
+        <!-- 答題與慶典區 -->
+        <div id="screen-quiz" class="interactive-zone flex-1 bg-indigo-50 flex flex-col items-center justify-center p-4 hidden z-20">
+            <div class="bg-white p-8 md:p-12 rounded-3xl shadow-2xl w-full max-w-4xl border-8 border-indigo-300 text-center">
+                <h2 class="text-4xl md:text-5xl font-black text-indigo-700 mb-8" id="quiz-question">問題載入中...</h2>
+                <div class="flex justify-center gap-4 mb-8">
+                    <button id="btn-level-easy" class="px-6 py-2 bg-pink-400 text-white font-bold rounded-xl text-xl border-4 border-pink-500">初級 (2選1)</button>
+                    <button id="btn-level-hard" class="px-6 py-2 bg-blue-400 text-white font-bold rounded-xl text-xl border-4 border-blue-500 opacity-50">高級 (3選1)</button>
+                </div>
+                <div id="quiz-options" class="flex flex-wrap justify-center gap-6 w-full"></div>
+            </div>
+        </div>
+
+        <div id="screen-certificate" class="interactive-zone flex-1 bg-black bg-opacity-80 flex flex-col items-center justify-center p-4 hidden z-40 backdrop-blur-sm">
+            <div id="certificate-box" class="bg-white p-10 md:p-16 rounded-2xl w-full max-w-4xl flex flex-col items-center text-center transform scale-0 transition-transform duration-700">
+                <div class="text-8xl mb-6">🏆</div>
+                <h2 class="text-4xl md:text-5xl font-black text-yellow-700 mb-4">恭喜完成挑戰！</h2>
+                <p class="text-2xl text-gray-600 mb-8">本證書特此頒發給</p>
+                <h1 id="cert-name" class="text-6xl md:text-8xl font-black text-red-600 mb-8 underline decoration-yellow-400 decoration-8 underline-offset-8">學生名字</h1>
+                <p class="text-3xl font-bold text-gray-800">獲得稱號：<span id="cert-title" class="text-blue-600 text-4xl bg-blue-100 px-4 py-2 rounded-xl border-2 border-blue-400">小達人</span></p>
+                <button id="btn-next-exp" class="mt-12 text-2xl font-bold bg-green-500 text-white px-8 py-4 rounded-full shadow-[0_6px_0_#16a34a] active:translate-y-2 active:shadow-none transition-all">
+                    進入下一個探險 ➡️
+                </button>
+            </div>
+        </div>
+        
+         <div id="screen-finale" class="interactive-zone flex-1 bg-blue-900 flex flex-col items-center justify-center p-4 hidden z-40">
+            <h1 class="text-6xl md:text-8xl font-black text-yellow-300 mb-8 drop-shadow-[0_5px_5px_rgba(0,0,0,0.8)] text-center animate-pulse">🎉 終極地貌大師 🎉</h1>
+            <h2 id="finale-name" class="text-5xl md:text-7xl font-bold text-white mb-12 drop-shadow-[0_3px_3px_rgba(0,0,0,0.8)]"></h2>
+            <div class="flex gap-8 mb-12">
+                <div class="text-8xl bg-white bg-opacity-20 p-6 rounded-3xl border-4 border-yellow-400">⛰️</div>
+                <div class="text-8xl bg-white bg-opacity-20 p-6 rounded-3xl border-4 border-blue-400">🌊</div>
+                <div class="text-8xl bg-white bg-opacity-20 p-6 rounded-3xl border-4 border-teal-400">🌪️</div>
+            </div>
+            <button id="btn-restart-all" class="text-3xl font-bold bg-white text-blue-900 px-10 py-5 rounded-full shadow-[0_8px_0_#9ca3af] hover:bg-yellow-100 active:translate-y-2 active:shadow-none transition-all">
+                重新開始遊戲 🔄
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // 自動聚焦
+        window.onload = () => { const f = document.getElementById('student-name'); if(f) f.focus(); };
+
+        const $ = id => document.getElementById(id);
+        const state = {
+            studentName: '', currentExp: 1, quizLevel: 'easy',
+            expCompleted: { 1: false, 2: false, 3: false, 4: false },
+            synth: window.speechSynthesis,
+            speak(text) { 
+                if(this.synth && this.synth.speaking) this.synth.cancel(); 
+                if(this.synth) { const u = new SpeechSynthesisUtterance(text); u.lang='zh-HK'; u.rate=0.85; this.synth.speak(u); } 
+            }
+        };
+
+        const quizData = {
+            1: { question: "為什麼平地會變成「高高的山脈」？", easy: [{ text: "地殼在「用力推」", icon: "👐", imgBg: "bg-orange-100", correct: true }, { text: "太陽在「照」", icon: "☀️", imgBg: "bg-yellow-100", correct: false }], hard: [{ text: "地殼互相擠壓 (推)", icon: "👐", imgBg: "bg-orange-100", correct: true }, { text: "風輕輕吹", icon: "🌬️", imgBg: "bg-teal-100", correct: false }, { text: "一直下大雨", icon: "🌧️", imgBg: "bg-blue-100", correct: false }], title: "造山小巨人", color: "text-orange-600 bg-orange-100 border-orange-400" },
+            2: { question: "泥土怎麼不見了，變成了「深溝」？", easy: [{ text: "被「水流」沖走了", icon: "🌊", imgBg: "bg-blue-100", correct: true }, { text: "被火燒掉了", icon: "🔥", imgBg: "bg-red-100", correct: false }], hard: [{ text: "流水長年累月沖刷", icon: "🌊", imgBg: "bg-blue-100", correct: true }, { text: "地殼用力推", icon: "👐", imgBg: "bg-orange-100", correct: false }, { text: "冰塊凍結了", icon: "🧊", imgBg: "bg-cyan-100", correct: false }], title: "河谷小達人", color: "text-blue-600 bg-blue-100 border-blue-400" },
+            3: { question: "沙丘為什麼會自己「搬家」？", easy: [{ text: "因為有「風」在吹", icon: "🌪️", imgBg: "bg-teal-100", correct: true }, { text: "因為有人在挖", icon: "⛏️", imgBg: "bg-gray-100", correct: false }], hard: [{ text: "風力吹動沙子搬運", icon: "🌪️", imgBg: "bg-teal-100", correct: true }, { text: "大雨把沙沖走", icon: "🌧️", imgBg: "bg-blue-100", correct: false }, { text: "地震搖晃", icon: "🫨", imgBg: "bg-orange-100", correct: false }], title: "風沙魔術師", color: "text-teal-600 bg-teal-100 border-teal-400" },
+            4: { question: "河流怎麼會變得彎彎曲曲？", easy: [{ text: "水流不斷「沖刷」岸邊", icon: "🌊", imgBg: "bg-blue-100", correct: true }, { text: "有人在畫畫", icon: "🎨", imgBg: "bg-pink-100", correct: false }], hard: [{ text: "凹岸沖刷，凸岸堆積", icon: "🌊", imgBg: "bg-blue-100", correct: true }, { text: "火山爆發", icon: "🌋", imgBg: "bg-red-100", correct: false }, { text: "地球自轉", icon: "🌍", imgBg: "bg-gray-100", correct: false }], title: "曲流小博士", color: "text-purple-600 bg-purple-100 border-purple-400" }
+        };
+
+        // --- 音效系統 ---
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+        function initAudio() { if(!audioCtx) audioCtx = new AudioContextClass(); if(audioCtx.state === 'suspended') audioCtx.resume(); }
+        function playTone(freq, type, duration, vol=0.5) {
+            if(!audioCtx) return;
+            try {
+                const osc = audioCtx.createOscillator(); const gain = audioCtx.createGain();
+                osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+                osc.connect(gain); gain.connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + duration);
+            } catch (e) {}
+        }
+
+        const sounds = {
+            success: () => { playTone(523.25, 'sine', 0.1); setTimeout(()=>playTone(659.25, 'sine', 0.2), 100); setTimeout(()=>playTone(783.99, 'sine', 0.4), 200); },
+            wrong: () => { playTone(200, 'sawtooth', 0.3, 0.3); setTimeout(()=>playTone(150, 'sawtooth', 0.4, 0.3), 150); },
+            pushing: () => playTone(80 + Math.random()*20, 'square', 0.15, 0.2), 
+            rain: () => playTone(400 + Math.random()*200, 'triangle', 0.05, 0.05),
+            wind: () => playTone(200 + Math.random()*100, 'sine', 0.5, 0.1),
+            fanfare: () => { [440, 440, 440, 554.37, 659.25, 554.37, 659.25].forEach((n, i) => setTimeout(() => playTone(n, i<3?'square':'sine', 0.2, 0.3), i*200)); }
+        };
+
+        // ==========================================
+        // 3D 初始化與模型構建 (Exp 1, 2, 3)
+        // ==========================================
+        const scene = new THREE.Scene(); scene.background = new THREE.Color(0xe0f2fe);
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 8, 15); scene.add(camera);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        $('canvas-container').appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true; controls.dampingFactor = 0.05;
+        controls.minDistance = 5; controls.maxDistance = 25; controls.maxPolarAngle = Math.PI / 2 - 0.1;
+        controls.addEventListener('start', () => { const hint = $('rotation-hint'); if(hint) hint.classList.add('opacity-0'); });
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+        const dirLight = new THREE.DirectionalLight(0xfff0dd, 0.8); dirLight.position.set(5, 10, 5); dirLight.castShadow = true; scene.add(dirLight);
+
+        const expGroups = { 1: new THREE.Group(), 2: new THREE.Group(), 3: new THREE.Group() };
+        scene.add(expGroups[1]); scene.add(expGroups[2]); scene.add(expGroups[3]);
+
+        const matEarth = new THREE.MeshLambertMaterial({ color: 0x8b5a2b });
+        const matGrass = new THREE.MeshLambertMaterial({ color: 0x4ade80 });
+        const matSand = new THREE.MeshLambertMaterial({ color: 0xfcd34d });
+        const matWater = new THREE.MeshLambertMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.8 });
+
+        // --- Exp 1: 擠壓 ---
+        const geometryCrust = new THREE.BoxGeometry(10, 1, 5, 20, 1, 5);
+        const crustMesh = new THREE.Mesh(geometryCrust, matGrass); crustMesh.castShadow = true; expGroups[1].add(crustMesh);
+        const crustOriginalVertices = [];
+        for(let i=0; i<geometryCrust.attributes.position.count; i++) crustOriginalVertices.push(new THREE.Vector3().fromBufferAttribute(geometryCrust.attributes.position, i));
+
+        // --- Exp 2: 完整 3D 沖刷 (斜坡、水流、沉積、粒子) ---
+        const geoSlope = new THREE.PlaneGeometry(8, 12, 10, 10);
+        geoSlope.rotateX(-Math.PI / 2); geoSlope.rotateX(Math.PI / 6); geoSlope.translate(0, 2, -2);
+        const slopeMesh = new THREE.Mesh(geoSlope, matEarth); slopeMesh.receiveShadow = true; expGroups[2].add(slopeMesh);
+        const slopeOriginalVertices = [];
+        for(let i=0; i<geoSlope.attributes.position.count; i++) slopeOriginalVertices.push(new THREE.Vector3().fromBufferAttribute(geoSlope.attributes.position, i));
+
+        const geoRiver = new THREE.PlaneGeometry(2, 12, 10, 30);
+        geoRiver.rotateX(-Math.PI / 2); geoRiver.rotateX(Math.PI / 6); geoRiver.translate(0, 2.05, -2);
+        const riverMesh = new THREE.Mesh(geoRiver, matWater); riverMesh.scale.x = 0.01; expGroups[2].add(riverMesh);
+        const riverOriginalVertices = [];
+        for(let i=0; i<geoRiver.attributes.position.count; i++) riverOriginalVertices.push(new THREE.Vector3().fromBufferAttribute(geoRiver.attributes.position, i));
+
+        const flowGroup = new THREE.Group(); flowGroup.position.set(0, 2.15, -2); flowGroup.rotation.x = -Math.PI / 3; expGroups[2].add(flowGroup);
+        const waterParticles = [];
+        const matWaterDrop = new THREE.MeshBasicMaterial({ color: 0x60a5fa }); 
+        const matMudDrop = new THREE.MeshLambertMaterial({ color: 0x6b4226 }); 
+
+        const geoPlain = new THREE.CylinderGeometry(3, 3, 0.5, 32); geoPlain.translate(0, 0.25, 0);
+        const plainMesh = new THREE.Mesh(geoPlain, matEarth); plainMesh.position.set(0, -1.2, 4); plainMesh.scale.y = 0.1; expGroups[2].add(plainMesh);
+
+        // --- Exp 3: 風力 ---
+        const geoDesert = new THREE.PlaneGeometry(15, 15); geoDesert.rotateX(-Math.PI / 2);
+        const desertMesh = new THREE.Mesh(geoDesert, matSand); desertMesh.receiveShadow = true; expGroups[3].add(desertMesh);
+        const duneMesh = new THREE.Mesh(new THREE.ConeGeometry(2, 1.5, 16), matSand); duneMesh.position.set(2, 0.75, 0); duneMesh.castShadow = true; expGroups[3].add(duneMesh);
+
+        function showExpScene(n) {
+            Object.values(expGroups).forEach(g => g.visible = false);
+            if(expGroups[n]) expGroups[n].visible = true;
+            gsap.to(camera.position, {x: 0, y: 8, z: 15, duration: 1.5, ease: "power2.inOut"});
+            gsap.to(controls.target, {x: 0, y: 0, z: 0, duration: 1.5, ease: "power2.inOut"});
+        }
+
+        // ==========================================
+        // 2D 河流互動邏輯 (Exp 4)
+        // ==========================================
+        const cvs2d = $('canvas-2d-river'); const ctx2d = cvs2d.getContext('2d');
+        const RIVER_W = 70;
+        let riverState = { bend: 0, isOxbow: false };
+
+        function init2d() {
+            cvs2d.width = window.innerWidth; cvs2d.height = window.innerHeight;
+            gsap.killTweensOf(riverState); riverState.bend = 0; riverState.isOxbow = false;
+            
+            $('btn-erode-2d').classList.remove('hidden'); $('btn-oxbow-2d').classList.add('hidden'); $('btn-reset-2d').classList.add('hidden');
+            update2DLabels();
+        }
+
+        function draw2dRiver() {
+            const W = cvs2d.width; const H = cvs2d.height; const bend = riverState.bend;
+            ctx2d.clearRect(0, 0, W, H); ctx2d.fillStyle = '#bbf7d0'; ctx2d.fillRect(0, 0, W, H);
+
+            const P0 = {x: W/2, y: -50}, P1 = {x: W/2 + bend, y: H*0.3}, P2 = {x: W/2 - bend, y: H*0.7}, P3 = {x: W/2, y: H+50};
+
+            if (riverState.isOxbow) {
+                const oxBend = 350;
+                ctx2d.beginPath(); ctx2d.moveTo(W/2, H*0.1); ctx2d.bezierCurveTo(W/2 + oxBend, H*0.3, W/2 - oxBend, H*0.7, W/2, H*0.9);
+                ctx2d.lineWidth = RIVER_W - 20; ctx2d.strokeStyle = '#93c5fd'; ctx2d.lineCap = 'round'; ctx2d.stroke();
+                
+                ctx2d.beginPath(); ctx2d.moveTo(P0.x, P0.y); ctx2d.lineTo(P3.x, P3.y);
+                ctx2d.lineWidth = RIVER_W; ctx2d.strokeStyle = '#3b82f6'; ctx2d.stroke();
+                
+                drawFlowLines(P0, {x: W/2, y: H*0.3}, {x: W/2, y: H*0.7}, P3);
+                return;
+            }
+
+            if (bend > 50) {
+                ctx2d.beginPath(); ctx2d.moveTo(P0.x, P0.y); ctx2d.bezierCurveTo(P1.x - bend*0.4, P1.y, P2.x + bend*0.4, P2.y, P3.x, P3.y);
+                ctx2d.lineWidth = RIVER_W + 50; ctx2d.strokeStyle = '#fde047'; ctx2d.lineCap = 'round'; ctx2d.stroke();
+            }
+
+            ctx2d.beginPath(); ctx2d.moveTo(P0.x, P0.y); ctx2d.bezierCurveTo(P1.x, P1.y, P2.x, P2.y, P3.x, P3.y);
+            ctx2d.lineWidth = RIVER_W; ctx2d.strokeStyle = '#3b82f6'; ctx2d.lineCap = 'butt'; ctx2d.stroke();
+            
+            drawFlowLines(P0, P1, P2, P3);
+            update2DLabels();
+        }
+
+        function drawFlowLines(p0, p1, p2, p3) {
+            ctx2d.beginPath(); ctx2d.moveTo(p0.x, p0.y); ctx2d.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+            ctx2d.lineWidth = 6; ctx2d.strokeStyle = '#eff6ff'; ctx2d.setLineDash([30, 40]);
+            ctx2d.lineDashOffset = -Date.now() / 20; ctx2d.stroke(); ctx2d.setLineDash([]);
+        }
+
+        function update2DLabels() {
+            const W = cvs2d.width; const H = cvs2d.height; const bend = riverState.bend;
+            const lE1 = $('label-erode-1'), lD1 = $('label-deposit-1'), lE2 = $('label-erode-2'), lD2 = $('label-deposit-2'), lOx = $('label-oxbow');
+
+            if (riverState.isOxbow) {
+                lE1.style.opacity = 0; lD1.style.opacity = 0; lE2.style.opacity = 0; lD2.style.opacity = 0;
+                lOx.style.left = `${W/2 - 150}px`; lOx.style.top = `${H*0.5}px`; lOx.style.opacity = 1;
+                return;
+            }
+            lOx.style.opacity = 0;
+            if (bend > 60) {
+                lE1.style.left = `${W/2 + bend + 80}px`; lE1.style.top = `${H*0.3}px`; lE1.style.opacity = 1;
+                lD1.style.left = `${W/2 + bend/2 - 80}px`; lD1.style.top = `${H*0.3}px`; lD1.style.opacity = 1;
+                lE2.style.left = `${W/2 - bend - 80}px`; lE2.style.top = `${H*0.7}px`; lE2.style.opacity = 1;
+                lD2.style.left = `${W/2 - bend/2 + 80}px`; lD2.style.top = `${H*0.7}px`; lD2.style.opacity = 1;
+            } else {
+                lE1.style.opacity = 0; lD1.style.opacity = 0; lE2.style.opacity = 0; lD2.style.opacity = 0;
+            }
+        }
+
+        // ==========================================
+        // UI 互動綁定
+        // ==========================================
+        let isPushing = false, pushForce = 0, rainIntensity = 0, isBlowing = false, windForce = 0;
+        let lastPushSound = 0, lastRainSound = 0, lastWindSound = 0;
+
+        $('btn-start').onclick = () => {
+            initAudio();
+            state.studentName = $('student-name').value.trim() || '小探險家';
+            $('display-name').innerText = state.studentName;
+            state.speak(`歡迎！小探險家 ${state.studentName}，我們出發吧！`);
+            sounds.success();
+            $('screen-home').classList.add('opacity-0');
+            setTimeout(() => { $('screen-home').classList.add('hidden'); $('screen-experiment').classList.remove('hidden'); switchExp(1); }, 500);
+        };
+
+        document.querySelectorAll('.tab-btn').forEach(b => { b.onclick = () => switchExp(parseInt(b.dataset.exp)); });
+
+        function switchExp(num) {
+            state.currentExp = num;
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.exp == num));
+            [1,2,3,4].forEach(i => $(`control-exp${i}`).classList.toggle('hidden', i !== num));
+            
+            $('canvas-container').style.display = ([1,2,3].includes(num)) ? 'block' : 'none';
+            $('canvas-2d-river').style.display = (num === 4) ? 'block' : 'none';
+            $('river-labels-container').style.display = (num === 4) ? 'block' : 'none';
+            $('btn-to-quiz').classList.add('hidden');
+
+            if ([1,2,3].includes(num)) {
+                isPushing = false; pushForce = 0; rainIntensity = 0; $('slider-rain').value = 0; isBlowing = false; windForce = 0;
+                // 重置 3D 模型
+                const pAttr = geometryCrust.attributes.position; for(let i=0; i<pAttr.count; i++) pAttr.setY(i, crustOriginalVertices[i].y); pAttr.needsUpdate = true;
+                const sAttr = geoSlope.attributes.position; for(let i=0; i<sAttr.count; i++) sAttr.setZ(i, slopeOriginalVertices[i].z); sAttr.needsUpdate = true; geoSlope.computeVertexNormals();
+                waterParticles.forEach(p => { flowGroup.remove(p.mesh); p.mesh.geometry.dispose(); }); waterParticles.length = 0;
+                matWater.color.setHex(0x3b82f6); riverMesh.scale.x = 0.01; plainMesh.scale.y = 0.1; 
+                duneMesh.position.set(2, 0.75, 0); duneMesh.scale.y = 1;
+                showExpScene(num);
+            } else if (num === 4) { init2d(); }
+
+            const texts = {1:"地殼擠壓：長按推山脈！", 2:"流水沖刷：拉動雨量滑桿！", 3:"風力吹動：長按吹狂風！", 4:"河流搬家：點擊沖刷河岸！"};
+            showTeachingCard(texts[num]);
+            if(state.expCompleted[num]) $('btn-to-quiz').classList.remove('hidden');
+        }
+
+        function showTeachingCard(t) {
+            const c = $('teaching-card'); c.innerText = t; state.speak(t);
+            requestAnimationFrame(() => { c.classList.remove('opacity-0'); });
+            setTimeout(() => { c.classList.add('opacity-0'); }, 3000);
+        }
+
+        // Exp 1: 擠壓
+        const handlePushStart = (e) => { e.preventDefault(); isPushing = true; $('btn-push').classList.add('active-press'); $('rotation-hint').classList.add('opacity-0'); };
+        const handlePushEnd = (e) => { e.preventDefault(); isPushing = false; $('btn-push').classList.remove('active-press'); if(pushForce > 0.8 && !state.expCompleted[1]) completeExp(); };
+        $('btn-push').onmousedown = handlePushStart; $('btn-push').ontouchstart = handlePushStart;
+        window.onmouseup = handlePushEnd; window.ontouchend = handlePushEnd;
+
+        // Exp 2: 降雨
+        $('slider-rain').oninput = (e) => { rainIntensity = parseInt(e.target.value); if (rainIntensity > 80 && !state.expCompleted[2]) completeExp(); };
+
+        // Exp 3: 風吹
+        const handleWindStart = (e) => { e.preventDefault(); isBlowing = true; $('btn-wind').classList.add('active-press'); };
+        const handleWindEnd = (e) => { e.preventDefault(); isBlowing = false; $('btn-wind').classList.remove('active-press'); if(windForce > 0.8 && !state.expCompleted[3]) completeExp(); };
+        $('btn-wind').onmousedown = handleWindStart; $('btn-wind').ontouchstart = handleWindStart;
+
+        // Exp 4: 2D 河流按鈕
+        $('btn-erode-2d').onclick = () => {
+            if (riverState.bend >= 250) return;
+            state.speak("水流用力沖刷！河道變彎了！"); if(window.sounds && window.sounds.rain) window.sounds.rain();
+            gsap.to(riverState, {
+                bend: riverState.bend + 80, duration: 1.5, ease: "power2.out",
+                onComplete: () => {
+                    if (riverState.bend >= 240) { $('btn-erode-2d').classList.add('hidden'); $('btn-oxbow-2d').classList.remove('hidden'); state.speak("哇！快接在一起了！"); }
+                }
+            });
+        };
+        $('btn-oxbow-2d').onclick = () => {
+            state.speak("水流衝破了！變成牛軛湖！"); if(window.sounds && window.sounds.fanfare) window.sounds.fanfare();
+            riverState.isOxbow = true; $('btn-oxbow-2d').classList.add('hidden'); $('btn-reset-2d').classList.remove('hidden'); completeExp();
+        };
+        $('btn-reset-2d').onclick = init2d;
+
+        function completeExp() {
+            state.expCompleted[state.currentExp] = true; $('btn-to-quiz').classList.remove('hidden');
+            sounds.success(); state.speak("挑戰成功！按上方按鈕答題！"); showTeachingCard("挑戰成功！🏆", "bg-green-600");
+        }
+
+        // ==========================================
+        // 渲染循環 (Animation Loop)
+        // ==========================================
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = Date.now();
+            let shakeOffsetX = 0; 
+            controls.update(); // 必須呼叫以更新軌道慣性
+
+            if ([1,2,3].includes(state.currentExp)) {
+                // Exp 1: 隆起變形
+                if (state.currentExp === 1) {
+                    if (isPushing) {
+                        pushForce = Math.min(pushForce + 0.02, 1);
+                        if (now - lastPushSound > 150) { sounds.pushing(); lastPushSound = now; }
+                        shakeOffsetX = (Math.random() - 0.5) * 0.1 * pushForce;
+                    }
+                    const posAttr = geometryCrust.attributes.position;
+                    for(let i=0; i<posAttr.count; i++) {
+                        const orig = crustOriginalVertices[i]; const distToCenter = Math.abs(orig.x);
+                        if(distToCenter < 3) posAttr.setY(i, orig.y + Math.cos(distToCenter * Math.PI / 6) * 3 * pushForce);
+                    }
+                    posAttr.needsUpdate = true; geometryCrust.computeVertexNormals();
+                }
+
+                // Exp 2: 完整水土流失邏輯
+                if (state.currentExp === 2 && rainIntensity > 0) {
+                    if (now - lastRainSound > (250 - rainIntensity)) { sounds.rain(); lastRainSound = now; }
+                    riverMesh.scale.x = THREE.MathUtils.lerp(riverMesh.scale.x, Math.max(0.01, rainIntensity / 100 * 1.5), 0.1);
+                    
+                    // 侵蝕斜坡 (V 型谷)
+                    const slopePos = geoSlope.attributes.position;
+                    for(let i=0; i<slopePos.count; i++) {
+                        const orig = slopeOriginalVertices[i]; const distToRiver = Math.abs(orig.x);
+                        if (distToRiver < 1.5) slopePos.setZ(i, orig.z - (1.5 - distToRiver) * (rainIntensity / 100) * 1.0);
+                    }
+                    slopePos.needsUpdate = true; geoSlope.computeVertexNormals();
+                    plainMesh.scale.y = THREE.MathUtils.lerp(plainMesh.scale.y, 0.1 + (rainIntensity/100)*2.5, 0.05);
+
+                    // 水波起伏
+                    const time = now * 0.005; const riverPos = geoRiver.attributes.position;
+                    for(let i=0; i<riverPos.count; i++) {
+                        const orig = riverOriginalVertices[i];
+                        riverPos.setZ(i, orig.z + Math.sin(orig.y * 3 + time + orig.x * 5) * 0.15 * (rainIntensity / 100)); 
+                    }
+                    riverPos.needsUpdate = true; geoRiver.computeVertexNormals();
+
+                    // 生成水土粒子
+                    if (Math.random() < (rainIntensity / 100) * 1.5) {
+                        const isMud = Math.random() > 0.4; 
+                        const pMesh = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.15, 0.15), isMud ? matMudDrop : matWaterDrop);
+                        pMesh.position.set((Math.random() - 0.5) * Math.max(0.01, rainIntensity / 100 * 1.5) * 2 * 0.8, 6, 0); 
+                        pMesh.rotation.set(Math.random(), Math.random(), Math.random());
+                        flowGroup.add(pMesh);
+                        waterParticles.push({ mesh: pMesh, speed: 0.15 + Math.random() * 0.15 * (rainIntensity / 50), rotSpeed: (Math.random() - 0.5) * 0.4 });
+                    }
+                    // 移動粒子
+                    for (let i = waterParticles.length - 1; i >= 0; i--) {
+                        const p = waterParticles[i]; p.mesh.position.y -= p.speed; p.mesh.rotation.x += p.rotSpeed; p.mesh.rotation.y += p.rotSpeed;
+                        if (p.mesh.position.y < -5.5) { flowGroup.remove(p.mesh); p.mesh.geometry.dispose(); waterParticles.splice(i, 1); }
+                    }
+                    // 水色漸變
+                    matWater.color.lerpColors(new THREE.Color(0x3b82f6), new THREE.Color(0x926535), rainIntensity / 150);
+                }
+
+                // Exp 3: 沙丘移動
+                if (state.currentExp === 3 && isBlowing) {
+                    windForce = Math.min(windForce + 0.05, 1);
+                    if (now - lastWindSound > 200) { sounds.wind(); lastWindSound = now; }
+                    duneMesh.position.x -= 0.05 * windForce; duneMesh.scale.y = Math.max(0.2, 1 - windForce*0.5);
+                    if (duneMesh.position.x < -8) duneMesh.position.x = 8;
+                }
+
+                const savedCamX = camera.position.x;
+                camera.position.x += shakeOffsetX; 
+                renderer.render(scene, camera);
+                camera.position.x = savedCamX; 
+            }
+
+            // Exp 4: 2D 畫布重繪
+            if (state.currentExp === 4) { draw2dRiver(); }
+            
+            updateConfetti();
+        }
+
+        // ==========================================
+        // 問答系統與證書
+        // ==========================================
+        $('btn-to-quiz').onclick = () => {
+            $('screen-experiment').classList.add('hidden'); $('screen-quiz').classList.remove('hidden'); buildQuiz();
+        };
+
+        $('btn-level-easy').onclick = () => { state.quizLevel = 'easy'; updateLevelBtns(); buildQuiz(); };
+        $('btn-level-hard').onclick = () => { state.quizLevel = 'hard'; updateLevelBtns(); buildQuiz(); };
+
+        function updateLevelBtns() {
+            if(state.quizLevel === 'easy') { $('btn-level-easy').classList.remove('opacity-50'); $('btn-level-hard').classList.add('opacity-50'); } 
+            else { $('btn-level-hard').classList.remove('opacity-50'); $('btn-level-easy').classList.add('opacity-50'); }
+        }
+
+        function buildQuiz() {
+            const data = quizData[state.currentExp];
+            $('quiz-question').innerText = data.question; state.speak(data.question);
+            const container = $('quiz-options'); container.innerHTML = '';
+            
+            const options = [...data[state.quizLevel]].sort(() => Math.random() - 0.5);
+            options.forEach(opt => {
+                const btn = document.createElement('button');
+                btn.className = `option-btn flex flex-col items-center justify-center p-6 md:p-10 rounded-3xl w-48 md:w-64 shadow-lg bg-white border-gray-200 ${opt.imgBg}`;
+                btn.innerHTML = `<div class="text-6xl md:text-8xl mb-4 bg-white rounded-full p-4 shadow-inner">${opt.icon}</div><span class="text-2xl md:text-3xl font-bold text-gray-800">${opt.text}</span>`;
+                btn.onclick = function() {
+                    document.querySelectorAll('.option-btn').forEach(b => b.disabled = true);
+                    if (opt.correct) {
+                        btn.classList.add('selected-correct'); sounds.success(); state.speak("答對了！好棒！"); setTimeout(showCertificate, 1500);
+                    } else {
+                        btn.classList.add('selected-wrong'); sounds.wrong(); state.speak("哎呀，再想想看喔。");
+                        setTimeout(() => { btn.classList.remove('selected-wrong'); document.querySelectorAll('.option-btn').forEach(b => b.disabled = false); }, 1000);
+                    }
+                };
+                container.appendChild(btn);
+            });
+        }
+
+        function showCertificate() {
+            $('screen-quiz').classList.add('hidden'); $('screen-certificate').classList.remove('hidden');
+            const data = quizData[state.currentExp];
+            $('cert-name').innerText = state.studentName; $('cert-title').innerText = data.title;
+            $('cert-title').className = `text-4xl px-4 py-2 rounded-xl border-4 ${data.color}`;
+            setTimeout(() => { $('certificate-box').classList.remove('scale-0'); $('certificate-box').classList.add('scale-100'); sounds.fanfare(); startConfetti(); state.speak(`恭喜 ${state.studentName}，獲得 ${data.title} 稱號！`); }, 100);
+        }
+
+        $('btn-next-exp').onclick = () => {
+            $('screen-certificate').classList.add('hidden'); $('certificate-box').classList.remove('scale-100'); $('certificate-box').classList.add('scale-0'); stopConfetti();
+            if (Object.values(state.expCompleted).every(v => v === true)) {
+                $('screen-experiment').classList.add('hidden'); $('screen-finale').classList.remove('hidden');
+                $('finale-name').innerText = state.studentName; startConfetti(true); sounds.fanfare(); state.speak(`太厲害了！${state.studentName}，你是終極地貌大師！`);
+            } else {
+                let nextExp = 1; for(let i=1; i<=4; i++) { if(!state.expCompleted[i]) { nextExp = i; break; } }
+                $('screen-experiment').classList.remove('hidden'); switchExp(nextExp);
+            }
+        };
+
+        $('btn-restart-all').onclick = () => location.reload();
+        let resetClicks = 0; let resetTimer;
+        $('btn-reset-teacher').onclick = () => {
+            resetClicks++; clearTimeout(resetTimer); resetTimer = setTimeout(() => resetClicks = 0, 1000);
+            if(resetClicks >= 3 && confirm("老師：確定要重置返回首頁嗎？")) location.reload();
+        };
+
+        // ==========================================
+        // 工具：碎紙花系統 & 螢幕縮放處理
+        // ==========================================
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            if(state.currentExp === 4) { init2d(); } // 螢幕縮放時重繪 2D 河道以防跑版
+            confettiCanvas.width = window.innerWidth; confettiCanvas.height = window.innerHeight;
+        });
+
+        const confettiCanvas = $('confetti-canvas'); const ctx = confettiCanvas.getContext('2d');
+        confettiCanvas.width = window.innerWidth; confettiCanvas.height = window.innerHeight;
+        let particles = [], confettiActive = false;
+
+        function startConfetti(heavy = false) {
+            confettiActive = true; particles = []; const count = heavy ? 300 : 100;
+            const colors = ['#fce18a', '#ff726d', '#b48def', '#f4306d', '#4ade80', '#3b82f6'];
+            for(let i=0; i<count; i++) {
+                particles.push({ x: Math.random() * window.innerWidth, y: Math.random() * window.innerHeight - window.innerHeight, w: Math.random() * 10 + 5, h: Math.random() * 10 + 5, color: colors[Math.floor(Math.random() * colors.length)], vy: Math.random() * 3 + 2, vx: Math.random() * 2 - 1, rot: Math.random() * 360, rotSpeed: Math.random() * 5 - 2.5 });
+            }
+        }
+        function stopConfetti() { confettiActive = false; particles = []; ctx.clearRect(0,0, confettiCanvas.width, confettiCanvas.height); }
+        function updateConfetti() {
+            if(!confettiActive) return;
+            ctx.clearRect(0,0, confettiCanvas.width, confettiCanvas.height);
+            particles.forEach((p, index) => {
+                p.y += p.vy; p.x += p.vx; p.rot += p.rotSpeed;
+                ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot * Math.PI / 180); ctx.fillStyle = p.color; ctx.fillRect(-p.w/2, -p.h/2, p.w, p.h); ctx.restore();
+                if (p.y > window.innerHeight) { particles[index].y = -10; particles[index].x = Math.random() * window.innerWidth; }
+            });
+        }
+
+        // 啟動動畫
+        animate();
+    </script>
+</body>
+</html>
